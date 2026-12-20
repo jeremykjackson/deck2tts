@@ -1,0 +1,53 @@
+name: Release
+
+# Push a tag like v1.0.0 (or run this by hand) to build every platform
+# and attach the downloads to a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v1.0.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Test
+        run: go test ./...
+      - name: Build
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -e
+          mkdir -p dist
+          build() { # os arch archive-name
+            out="build/$1-$2"; mkdir -p "$out"
+            bin="deck2tts"; [ "$1" = windows ] && bin="deck2tts.exe"
+            CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-s -w -X main.version=$TAG" -o "$out/$bin" .
+            cp README.md LICENSE "$out/"
+            if [ "$1" = linux ]; then tar -C "$out" -czf "dist/$3.tar.gz" .; else (cd "$out" && zip -q -r "../../dist/$3.zip" .); fi
+          }
+          build darwin  arm64 deck2tts-macos-apple-silicon
+          build darwin  amd64 deck2tts-macos-intel
+          build windows amd64 deck2tts-windows-x64
+          build windows arm64 deck2tts-windows-arm64
+          build linux   amd64 deck2tts-linux-x64
+          build linux   arm64 deck2tts-linux-arm64
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Deck to Tabletop $TAG" --generate-notes
+          gh release upload "$TAG" dist/* --clobber

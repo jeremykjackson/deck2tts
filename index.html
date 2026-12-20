@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deck to Tabletop</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b1726);--ink:light-dark(#10223a,#e8eef6);--soft:light-dark(#eef6fc,#12233a);--line:light-dark(#cfe3f2,#23395a);--mute:light-dark(#4a5d75,#9fb3c8);--sky:#4fb3e8;--acc:#ff7a1a;--bad:light-dark(#c4320a,#ff8a5c)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{background:var(--sky);color:#0b1726;padding:22px 20px}
+header div,main{max-width:860px;margin:0 auto}
+h1{margin:0;font-size:34px;line-height:1.1}
+header p{margin:4px 0 0}
+main{padding:20px 20px 40px}
+label{display:block;font-weight:600;font-size:14px;margin:16px 0 6px}
+textarea,input[type=text]{width:100%;font:inherit;color:inherit;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--soft)}
+#list{min-height:320px;font:14px/1.45 ui-monospace,Menlo,Consolas,monospace;resize:vertical}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:0 16px}
+.opts{display:flex;flex-wrap:wrap;gap:4px 22px;margin-top:10px}
+.opts label{display:flex;align-items:center;gap:8px;font-weight:500;margin:0;min-height:44px}
+.opts input{width:20px;height:20px;accent-color:var(--acc)}
+button{font:inherit;font-weight:600;min-height:44px;padding:0 18px;border-radius:10px;border:1px solid var(--line);background:var(--soft);color:inherit;cursor:pointer}
+button.go{background:var(--acc);border-color:var(--acc);color:#1a0e04}
+button:disabled{opacity:.5;cursor:default}
+button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#1a0e04}
+:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
+#gen{width:100%;margin-top:18px;font-size:17px}
+#status{min-height:26px;margin-top:12px;font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+#pick,#out{display:none;margin-top:14px;padding:16px;border:1px solid var(--line);border-radius:12px}
+#warn{color:var(--bad);font-size:14px;padding-left:18px}
+.hint{color:var(--mute);font-size:14px}
+footer{max-width:860px;margin:0 auto;padding:0 20px 30px;display:flex;justify-content:space-between;gap:10px;align-items:center;color:var(--mute);font-size:13px}
+</style>
+</head>
+<body>
+<header><div>
+  <h1>Deck to Tabletop</h1>
+  <p>Paste a Moxfield export, press Generate, spawn it in Tabletop Simulator.</p>
+</div></header>
+<main>
+  <label for="list">Deck list</label>
+  <textarea id="list" spellcheck="false" placeholder="In Moxfield: More → Export → Copy for Moxfield, then paste here.&#10;&#10;1 Sol Ring (SLD) 2807&#10;9 Mountain (SLD) 2543&#10;..."></textarea>
+  <div class="grid">
+    <div><label for="cmdr">Commander (only if it isn't marked in the list)</label><input type="text" id="cmdr" placeholder="The Jolly Balloon Man (DSK) 359"></div>
+    <div><label for="deckname">Deck name</label><input type="text" id="deckname" placeholder="Uses the commander's name if empty"></div>
+  </div>
+  <div class="opts">
+    <label><input type="checkbox" id="tokens" checked> Include a token deck</label>
+    <label><input type="checkbox" id="proxy" checked> Load images through wsrv.nl (needed for Tabletop Simulator)</label>
+  </div>
+  <button id="gen" class="go" type="button">Generate</button>
+  <div id="status" role="status"></div>
+
+  <div id="pick">
+    <strong>Which one is your commander?</strong>
+    <p class="hint" style="margin:4px 0 0">Pick one, or two for partners, then press Generate again.</p>
+    <div class="row" id="chips"></div>
+  </div>
+
+  <div id="out">
+    <strong id="summary"></strong>
+    <p id="saved" class="hint" style="margin:6px 0 0"></p>
+    <ul id="warn"></ul>
+    <div class="row">
+      <button id="dl" class="go" type="button">Download JSON</button>
+      <button id="copy" type="button">Copy JSON</button>
+      <button id="reveal" type="button">Open Saved Objects folder</button>
+    </div>
+    <p class="hint">In Tabletop Simulator: Objects → Saved Objects, then spawn the deck.</p>
+  </div>
+</main>
+<footer><span id="ver"></span><button id="quit" type="button">Quit</button></footer>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+let picked = [], result = null, polling = null;
+const store = {get: k => { try { return localStorage.getItem('d2t.' + k); } catch (e) { return null; } },
+               set: (k, v) => { try { localStorage.setItem('d2t.' + k, v); } catch (e) {} }};
+for (const id of ['tokens', 'proxy']) { const v = store.get(id); if (v !== null) $(id).checked = v === '1'; $(id).onchange = () => store.set(id, $(id).checked ? '1' : '0'); }
+
+fetch('/api/info').then(r => r.json()).then(i => {
+  $('ver').textContent = 'Deck to Tabletop ' + i.version + (i.folderFound ? ' · saves to ' + i.folder : ' · Saved Objects folder not found: use Download');
+}).catch(() => {});
+
+function li(text) { const e = document.createElement('li'); e.textContent = text; return e; }
+
+$('gen').onclick = async () => {
+  $('gen').disabled = true; $('out').style.display = 'none'; $('status').textContent = 'Working…';
+  polling = setInterval(() => fetch('/api/status').then(r => r.json()).then(s => { if (s.status) $('status').textContent = s.status + '…'; }).catch(() => {}), 600);
+  try {
+    const r = await fetch('/api/build', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
+      list: $('list').value, commander: $('cmdr').value, picked, deckName: $('deckname').value,
+      tokens: $('tokens').checked, proxy: $('proxy').checked, back: ''})});
+    const res = await r.json();
+    if (res.error) { $('status').textContent = res.error; return; }
+    if (res.needCommander) {
+      const box = $('chips'); box.textContent = '';
+      for (const n of res.needCommander) {
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = n;
+        b.setAttribute('aria-pressed', picked.includes(n));
+        b.onclick = () => { picked = picked.includes(n) ? picked.filter(x => x !== n) : [...picked, n].slice(-2);
+          [...box.children].forEach(x => x.setAttribute('aria-pressed', picked.includes(x.textContent))); };
+        box.append(b);
+      }
+      $('pick').style.display = 'block'; $('status').textContent = 'Pick your commander.'; return;
+    }
+    $('pick').style.display = 'none';
+    result = res;
+    $('summary').textContent = res.library + ' cards · commander: ' + res.commanders.join(' + ') + ' · ' + (res.tokens || []).length + ' tokens';
+    $('saved').textContent = res.savedTo ? 'Saved to ' + res.savedTo : (res.saveError || '');
+    $('warn').textContent = ''; (res.warnings || []).forEach(w => $('warn').append(li(w)));
+    if (res.tokens && res.tokens.length) $('warn').append(Object.assign(li('Tokens: ' + res.tokens.join(', ')), {style: 'color:var(--mute)'}));
+    $('out').style.display = 'block';
+    $('status').textContent = res.savedTo ? 'Done. It is in Tabletop Simulator\'s Saved Objects.' : 'Done. Download the file and put it in Saved Objects.';
+  } catch (e) {
+    $('status').textContent = 'Lost contact with the app. Is it still running?';
+  } finally { clearInterval(polling); $('gen').disabled = false; }
+};
+
+$('dl').onclick = () => {
+  if (!result) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([result.json], {type: 'application/json'}));
+  a.download = result.fileName; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+$('copy').onclick = () => result && navigator.clipboard.writeText(result.json).then(() => $('status').textContent = 'JSON copied.', () => $('status').textContent = 'Copy failed: use Download.');
+$('reveal').onclick = () => fetch('/api/reveal', {method: 'POST'});
+$('quit').onclick = () => fetch('/api/quit', {method: 'POST'}).finally(() => { document.body.innerHTML = '<main><h1>Closed</h1><p>You can close this tab.</p></main>'; });
+}
+</script>
+</body>
+</html>
